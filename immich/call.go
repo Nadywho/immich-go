@@ -190,6 +190,21 @@ func putRequest(url string, opts ...serverRequestOption) requestFunction {
 	}
 }
 
+// updateRequest uses PATCH from Immich v4, where PUT is deprecated and due for removal in v5.
+// Immich v2 only accepts PUT.
+func updateRequest(url string, opts ...serverRequestOption) requestFunction {
+	return func(sc *serverCall) *http.Request {
+		if sc.err != nil {
+			return nil
+		}
+		method := http.MethodPut
+		if v := sc.ic.serverVersion; v != nil && v.Major() >= 4 {
+			method = http.MethodPatch
+		}
+		return sc.request(method, sc.ic.endPoint+url, opts...)
+	}
+}
+
 func (sc *serverCall) do(fnRequest requestFunction, opts ...serverResponseOption) error {
 	var (
 		resp *http.Response
