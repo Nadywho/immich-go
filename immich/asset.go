@@ -218,7 +218,7 @@ func (ic *ImmichClient) UpdateAssets(ctx context.Context, ids []string,
 		RemoveParent:  removeParent,
 		StackParentID: stackParentID,
 	}
-	return ic.newServerCall(ctx, "updateAssets").do(putRequest("/assets", setJSONBody(param)))
+	return ic.newServerCall(ctx, "updateAssets").do(updateRequest("/assets", setJSONBody(param)))
 }
 
 // UpdAssetField is used to update asset with fields given in the struct fields
@@ -264,7 +264,7 @@ func (ic *ImmichClient) UpdateAsset(ctx context.Context, id string, param UpdAss
 		return nil, nil
 	}
 	r := Asset{}
-	err := ic.newServerCall(ctx, "updateAsset").do(putRequest("/assets/"+id, setJSONBody(param)), responseJSON(&r))
+	err := ic.newServerCall(ctx, "updateAsset").do(updateRequest("/assets/"+id, setJSONBody(param)), responseJSON(&r))
 	return &r, err
 }
 

@@ -170,3 +170,40 @@ func TestDownloadAsset(t *testing.T) {
 		t.Errorf("expected content to be %v, got %v", expectedContent, string(content))
 	}
 }
+
+func TestUpdateAssetMethod(t *testing.T) {
+	for version, want := range map[string]string{
+		"v2.7.5":      http.MethodPut,
+		"v3.4.3":      http.MethodPut,
+		"v4.0.0-rc.1": http.MethodPatch,
+		"v4.0.1":      http.MethodPatch,
+	} {
+		t.Run(version, func(t *testing.T) {
+			var got []string
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/server/about" {
+					_, _ = w.Write([]byte(`{"version":"` + version + `"}`))
+					return
+				}
+				got = append(got, r.Method+" "+r.URL.Path)
+				_, _ = w.Write([]byte(`{}`))
+			}))
+			defer server.Close()
+
+			ctx := context.Background()
+			client, _ := immich.NewImmichClient(server.URL, "test-key")
+			if _, err := client.GetAboutInfo(ctx); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := client.UpdateAsset(ctx, "id", immich.UpdAssetField{Rating: 3}); err != nil {
+				t.Fatal(err)
+			}
+			if err := client.UpdateAssets(ctx, []string{"id"}, false, true, 0, 0, false, ""); err != nil {
+				t.Fatal(err)
+			}
+			if len(got) != 2 || got[0] != want+" /api/assets/id" || got[1] != want+" /api/assets" {
+				t.Errorf("got %v, want method %s", got, want)
+			}
+		})
+	}
+}
