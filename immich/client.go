@@ -37,6 +37,31 @@ func (ic *ImmichClient) Version() *semver.Version {
 	return ic.serverVersion
 }
 
+// usesCursorSearch reports whether the server supports the structured
+// (filter/orderBy/cursor) metadata search shape. It was introduced in Immich
+// v3.2.0 and is the only non-deprecated pagination mechanism in v4.
+func (ic *ImmichClient) usesCursorSearch() bool {
+	return ic.serverVersion != nil && !ic.serverVersion.LessThan(semver.MustParse("3.2.0"))
+}
+
+// usesPatchAssetUpdates reports whether asset updates should use PATCH.
+// Immich v4 removed the documented PUT endpoints for asset updates.
+func (ic *ImmichClient) usesPatchAssetUpdates() bool {
+	return ic.serverVersion != nil && ic.serverVersion.Major() >= 4
+}
+
+// usesVisibilityForBulkUpdate reports whether the bulk asset update DTO uses
+// visibility instead of the legacy isArchived flag (Immich v3+).
+func (ic *ImmichClient) usesVisibilityForBulkUpdate() bool {
+	return ic.serverVersion != nil && ic.serverVersion.Major() >= 3
+}
+
+// usesLegacyUploadFields reports whether the upload request should include
+// connection metadata that was removed from Immich v3's AssetMediaCreateDto.
+func (ic *ImmichClient) usesLegacyUploadFields() bool {
+	return ic.serverVersion == nil || ic.serverVersion.Major() < 3
+}
+
 func (ic *ImmichClient) SetEndPoint(endPoint string) {
 	ic.endPoint = endPoint
 }

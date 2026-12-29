@@ -53,6 +53,59 @@ func (e serverErrorV3) lines() []string {
 	return out
 }
 
+type validationIssue struct {
+	Code    string   `json:"code"`
+	Path    []string `json:"path"`
+	Message string   `json:"message"`
+}
+
+// serverErrorV4 represents the error envelope introduced in Immich v4.
+// Validation failures carry a structured list of issues instead of a raw blob.
+type serverErrorV4 struct {
+	Message       string          `json:"message"`
+	Errors        json.RawMessage `json:"errors"`
+	CorrelationID string          `json:"-"` // from the X-Correlation-ID header
+}
+
+func (e serverErrorV4) validationIssues() []validationIssue {
+	if len(e.Errors) == 0 {
+		return nil
+	}
+	var issues []validationIssue
+	if err := json.Unmarshal(e.Errors, &issues); err != nil {
+		return nil
+	}
+	return issues
+}
+
+func (e serverErrorV4) hasValidationIssues() bool {
+	return len(e.validationIssues()) > 0
+}
+
+func (e serverErrorV4) lines() []string {
+	var out []string
+	if e.Message != "" {
+		out = append(out, e.Message)
+	}
+	if len(e.Errors) > 0 {
+		if issues := e.validationIssues(); len(issues) > 0 {
+			for _, issue := range issues {
+				if len(issue.Path) == 0 {
+					out = append(out, issue.Message)
+					continue
+				}
+				out = append(out, strings.Join(issue.Path, ".")+": "+issue.Message)
+			}
+		} else {
+			out = append(out, string(e.Errors))
+		}
+	}
+	if e.CorrelationID != "" {
+		out = append(out, "correlationId: "+e.CorrelationID)
+	}
+	return out
+}
+
 func (ce callError) Is(target error) bool {
 	_, ok := target.(*callError)
 	return ok

@@ -18,7 +18,7 @@ Options:
                       (default: internal/e2e/testdata/immich-server)
   --port PORT         loopback port for the API (default: 2283)
   --version TAG       Immich release for the compose file and the images
-                      (default: v3.2.4)
+                      (default: v4.0.1)
   --no-rootless       run the containers as root (default: rootless)
   -h, --help          show this help
 

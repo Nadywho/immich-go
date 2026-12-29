@@ -131,9 +131,15 @@ func joinUploadErrors(status string, errCall, writerErr error) error {
 func (ic *ImmichClient) prepareCallValues(la *assets.Asset, s fs.FileInfo, ext, mtype string) map[string]string {
 	callValues := map[string]string{}
 
-	callValues["deviceAssetId"] = fmt.Sprintf("%s-%d", path.Base(la.OriginalFileName), s.Size())
-	callValues["deviceId"] = ic.DeviceUUID
-	callValues["assetType"] = mtype
+	if ic.usesLegacyUploadFields() {
+		// These fields were part of Immich v2's AssetMediaCreateDto. Immich v3
+		// and v4 only accept the fields below, so don't send them anymore.
+		callValues["deviceAssetId"] = fmt.Sprintf("%s-%d", path.Base(la.OriginalFileName), s.Size())
+		callValues["deviceId"] = ic.DeviceUUID
+		callValues["assetType"] = mtype
+		callValues["fileExtension"] = ext
+		callValues["isReadOnly"] = "false"
+	}
 	if !la.CaptureDate.IsZero() {
 		callValues["fileCreatedAt"] = la.CaptureDate.Format(TimeFormat)
 	} else {
@@ -141,10 +147,8 @@ func (ic *ImmichClient) prepareCallValues(la *assets.Asset, s fs.FileInfo, ext, 
 	}
 	callValues["fileModifiedAt"] = s.ModTime().UTC().Format(TimeFormat)
 	callValues["isFavorite"] = myBool(la.Favorite).String()
-	callValues["fileExtension"] = ext
 
 	callValues["duration"] = "0"
-	callValues["isReadOnly"] = "false"
 	if la.Archived {
 		callValues["visibility"] = "archive"
 	} else {

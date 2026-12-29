@@ -199,6 +199,32 @@ func (ic *ImmichClient) UpdateAssets(ctx context.Context, ids []string,
 	if ic.dryRun {
 		return nil
 	}
+
+	if ic.usesVisibilityForBulkUpdate() {
+		if ic.usesPatchAssetUpdates() && (removeParent || stackParentID != "") {
+			return fmt.Errorf("stack changes are not supported by the Immich v4 bulk asset update endpoint")
+		}
+		type updAssets struct {
+			IDs        []string `json:"ids"`
+			Visibility string   `json:"visibility"`
+			IsFavorite bool     `json:"isFavorite"`
+			Latitude   float64  `json:"latitude"`
+			Longitude  float64  `json:"longitude"`
+		}
+		visibility := "timeline"
+		if isArchived {
+			visibility = "archive"
+		}
+		param := updAssets{
+			IDs:        ids,
+			Visibility: visibility,
+			IsFavorite: isFavorite,
+			Latitude:   latitude,
+			Longitude:  longitude,
+		}
+		return ic.newServerCall(ctx, "updateAssets").do(updateRequest("/assets", setJSONBody(param)))
+	}
+
 	type updAssets struct {
 		IDs           []string `json:"ids"`
 		IsArchived    bool     `json:"isArchived"`
@@ -224,6 +250,7 @@ func (ic *ImmichClient) UpdateAssets(ctx context.Context, ids []string,
 // UpdAssetField is used to update asset with fields given in the struct fields
 type UpdAssetField struct {
 	IsArchived       bool      `json:"isArchived,omitempty"`
+	Visibility       string    `json:"visibility,omitempty"`
 	IsFavorite       bool      `json:"isFavorite,omitempty"`
 	Latitude         float64   `json:"latitude,omitempty"`
 	Longitude        float64   `json:"longitude,omitempty"`
@@ -239,6 +266,7 @@ func (u UpdAssetField) MarshalJSON() ([]byte, error) {
 	// withGPS is a struct that always includes Latitude and Longitude in the JSON output.
 	type withGPS struct {
 		IsArchived       bool      `json:"isArchived,omitempty"`
+		Visibility       string    `json:"visibility,omitempty"`
 		IsFavorite       bool      `json:"isFavorite,omitempty"`
 		Latitude         float64   `json:"latitude"`
 		Longitude        float64   `json:"longitude"`
@@ -264,6 +292,15 @@ func (ic *ImmichClient) UpdateAsset(ctx context.Context, id string, param UpdAss
 		return nil, nil
 	}
 	r := Asset{}
+	if ic.usesPatchAssetUpdates() {
+		// Immich v4 replaced isArchived with visibility in UpdateAssetDto.
+		if param.IsArchived {
+			param.IsArchived = false
+			if param.Visibility == "" {
+				param.Visibility = "archive"
+			}
+		}
+	}
 	err := ic.newServerCall(ctx, "updateAsset").do(updateRequest("/assets/"+id, setJSONBody(param)), responseJSON(&r))
 	return &r, err
 }

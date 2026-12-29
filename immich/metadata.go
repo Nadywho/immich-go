@@ -3,7 +3,9 @@ package immich
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/url"
+	"strconv"
 	"time"
 
 	"github.com/simulot/immich-go/internal/assets"
@@ -257,16 +259,35 @@ func (ic *ImmichClient) GetFilteredAssetsFn(ctx context.Context, so *searchOptio
 
 type searchMetadataResponse struct {
 	Assets struct {
-		Total    int      `json:"total"`
-		Count    int      `json:"count"`
-		Items    []*Asset `json:"items"`
-		NextPage int      `json:"nextPage,string"`
+		Total      int      `json:"total"`
+		Count      int      `json:"count"`
+		Items      []*Asset `json:"items"`
+		NextPage   *string  `json:"nextPage"`
+		NextCursor *string  `json:"nextCursor"`
 	}
+}
+
+// metadataSearchRequest is the structured metadata search request introduced
+// in Immich v3.2 and required for cursor pagination on Immich v4.
+//
+// Deprecated flat filter fields must not be mixed with filter/orderBy/cursor,
+// otherwise Immich rejects the request with a validation error.
+type metadataSearchRequest struct {
+	Cursor   string              `json:"cursor,omitempty"`
+	OrderBy  metadataSearchOrder `json:"orderBy"`
+	Filter   map[string]any      `json:"filter"`
+	WithExif bool                `json:"withExif,omitempty"`
+	Size     int                 `json:"size"`
+}
+
+type metadataSearchOrder struct {
+	Field     string `json:"field"`
+	Direction string `json:"direction"`
 }
 
 type SearchMetadataQuery struct {
 	// pagination
-	Page int `json:"page"`
+	Page int `json:"page,omitempty"`
 	Size int `json:"size,omitempty"`
 
 	// filters
@@ -294,31 +315,181 @@ type SearchMetadataQuery struct {
 }
 
 func (ic *ImmichClient) callSearchMetadata(ctx context.Context, query *SearchMetadataQuery, filter func(*Asset) error) error {
-	query.Page = 1
-	query.Size = 1000
+	if ic.usesCursorSearch() {
+		return ic.callSearchMetadataCursor(ctx, query, filter)
+	}
+	return ic.callSearchMetadataLegacy(ctx, query, filter)
+}
+
+// callSearchMetadataLegacy uses the flat page-based search API that is still
+// supported by older Immich servers (and deprecated since Immich v3.2).
+func (ic *ImmichClient) callSearchMetadataLegacy(ctx context.Context, query *SearchMetadataQuery, filter func(*Asset) error) error {
+	base := *query
+	base.Size = 1000
+	base.Page = 1
+	page := 1
 	for {
-		select {
-		case <-ctx.Done():
-			return ctx.Err()
-		default:
-			resp := searchMetadataResponse{}
-			err := ic.newServerCall(ctx, EndPointGetAllAssets).do(postRequest("/search/metadata", "application/json", setJSONBody(&query), setAcceptJSON()), responseJSON(&resp))
-			if err != nil {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		request := base
+		request.Page = page
+
+		resp := searchMetadataResponse{}
+		err := ic.newServerCall(ctx, EndPointGetAllAssets).do(
+			postRequest("/search/metadata", "application/json", setJSONBody(&request), setAcceptJSON()),
+			responseJSON(&resp),
+		)
+		if err != nil {
+			return err
+		}
+
+		for _, a := range resp.Assets.Items {
+			if err := filter(a); err != nil {
 				return err
 			}
-
-			for _, a := range resp.Assets.Items {
-				err = filter(a)
-				if err != nil {
-					return err
-				}
-			}
-
-			if resp.Assets.NextPage == 0 {
-				return nil
-			}
-			query.Page = resp.Assets.NextPage
 		}
+
+		if resp.Assets.NextPage == nil || *resp.Assets.NextPage == "" {
+			return nil
+		}
+		nextPage, err := strconv.Atoi(*resp.Assets.NextPage)
+		if err != nil || nextPage <= page {
+			return fmt.Errorf("invalid next page %q returned by search", *resp.Assets.NextPage)
+		}
+		page = nextPage
+	}
+}
+
+// buildMetadataSearchFilter translates the flat query fields used by the rest
+// of immich-go into the structured filter expected by Immich v3.2+ / v4.
+func buildMetadataSearchFilter(q *SearchMetadataQuery) map[string]any {
+	filter := map[string]any{}
+
+	if q.Visibility != "" {
+		filter["visibility"] = map[string]any{"eq": string(q.Visibility)}
+	}
+	if q.IsFavorite {
+		filter["isFavorite"] = map[string]any{"eq": true}
+	}
+	if q.IsNotInAlbum {
+		filter["hasAlbums"] = map[string]any{"eq": false}
+	}
+	if len(q.AlbumIds) > 0 {
+		filter["albumIds"] = map[string]any{"any": q.AlbumIds}
+	}
+	if len(q.TagIds) > 0 {
+		filter["tagIds"] = map[string]any{"any": q.TagIds}
+	}
+	if len(q.PersonIds) > 0 {
+		filter["personIds"] = map[string]any{"any": q.PersonIds}
+	}
+	if q.Make != "" {
+		filter["make"] = map[string]any{"eq": q.Make}
+	}
+	if q.Model != "" {
+		filter["model"] = map[string]any{"eq": q.Model}
+	}
+	if q.Country != "" {
+		filter["country"] = map[string]any{"eq": q.Country}
+	}
+	if q.State != "" {
+		filter["state"] = map[string]any{"eq": q.State}
+	}
+	if q.City != "" {
+		filter["city"] = map[string]any{"eq": q.City}
+	}
+
+	takenAt := map[string]any{}
+	if q.TakenAfter != "" {
+		takenAt["gte"] = q.TakenAfter
+	}
+	if q.TakenBefore != "" {
+		takenAt["lte"] = q.TakenBefore
+	}
+	if len(takenAt) > 0 {
+		filter["takenAt"] = takenAt
+	}
+
+	trashedAt := map[string]any{}
+	if q.TrashedAfter != "" {
+		trashedAt["gte"] = q.TrashedAfter
+	}
+	if q.TrashedBefore != "" {
+		trashedAt["lte"] = q.TrashedBefore
+	}
+	if len(trashedAt) > 0 {
+		filter["trashedAt"] = trashedAt
+	} else if !q.WithDeleted {
+		// The structured search includes trashed assets unless excluded.
+		filter["trashedAt"] = map[string]any{"eq": nil}
+	}
+
+	if q.Rating != 0 {
+		filter["rating"] = map[string]any{"eq": q.Rating}
+	}
+	if q.Checksum != "" {
+		filter["checksum"] = map[string]any{"eq": q.Checksum}
+	}
+	if q.OriginalFileName != "" {
+		// The legacy flat API matched originalFileName as a substring.
+		filter["originalFileName"] = map[string]any{"like": q.OriginalFileName}
+	}
+
+	return filter
+}
+
+// callSearchMetadataCursor uses the structured filter/orderBy/cursor shape
+// required by modern Immich servers (v3.2+, non-deprecated in v4).
+func (ic *ImmichClient) callSearchMetadataCursor(ctx context.Context, query *SearchMetadataQuery, filter func(*Asset) error) error {
+	base := *query
+	direction := base.Order
+	if direction == "" {
+		direction = "desc"
+	}
+	requestBase := metadataSearchRequest{
+		OrderBy: metadataSearchOrder{
+			Field:     "fileCreatedAt",
+			Direction: direction,
+		},
+		Filter:   buildMetadataSearchFilter(&base),
+		WithExif: base.WithExif,
+		Size:     1000,
+	}
+
+	cursor := ""
+	seenCursors := map[string]struct{}{}
+	for {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		request := requestBase
+		request.Cursor = cursor
+
+		resp := searchMetadataResponse{}
+		err := ic.newServerCall(ctx, EndPointGetAllAssets).do(
+			postRequest("/search/metadata", "application/json", setJSONBody(&request), setAcceptJSON()),
+			responseJSON(&resp),
+		)
+		if err != nil {
+			return err
+		}
+
+		for _, a := range resp.Assets.Items {
+			if err := filter(a); err != nil {
+				return err
+			}
+		}
+
+		if resp.Assets.NextCursor == nil || *resp.Assets.NextCursor == "" {
+			return nil
+		}
+		nextCursor := *resp.Assets.NextCursor
+		if _, seen := seenCursors[nextCursor]; seen {
+			return fmt.Errorf("search pagination returned a repeated cursor")
+		}
+		seenCursors[nextCursor] = struct{}{}
+		cursor = nextCursor
 	}
 }
 
